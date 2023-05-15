@@ -1,6 +1,28 @@
 const std = @import("std");
+const types = @import("types.zig");
+const classfile = @import("classfile.zig");
 
 pub fn main() !void {
+    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
+    defer _ = gpa.deinit();
+
+    const allocator = gpa.allocator();
+
     const stdout = std.io.getStdOut().writer();
-    try stdout.writeAll("\x1B[1m" ++ "Nothing is here...\n");
+    var file = try std.fs.cwd().openFile("HelloWorldApp.class", .{});
+    defer file.close();
+
+    try stdout.writeAll("\x1B[1mReading entire file into buffer of 4096 bytes...\x1B[0m\n");
+    const file_content = try file.readToEndAlloc(allocator, 4096);
+    defer allocator.free(file_content);
+    var fbs = std.io.fixedBufferStream(file_content);
+
+    try stdout.writeAll("\x1B[1mParsing class file from buffer into \"class_file\" struct...\x1B[0m\n");
+    const class_file = try classfile.ClassFile.read(fbs.reader(), allocator);
+    try stdout.writeAll("\x1B[1mFreeing our \"class_file\" struct...\x1B[0m\n");
+    defer class_file.deinit(allocator);
+}
+
+test {
+    std.testing.refAllDeclsRecursive(@This());
 }
