@@ -89,9 +89,13 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
 
             const interfaces_count = try self.readInt(u16); // size of `interfaces` array
             std.log.debug("interfaces_count = {}", .{interfaces_count});
+            var interfaces = try std.ArrayList(u16).initCapacity(allocator, interfaces_count);
+            defer interfaces.deinit();
             for (0..interfaces_count) |interface_i| {
                 std.log.debug("interface {}: ", .{interface_i});
                 const interface_index = try self.readInt(u16);
+                interfaces.appendAssumeCapacity(interface_index);
+
                 std.debug.print("    interface_index = {}\n", .{interface_index});
                 const interface = constant_pool.get(interface_index - 1);
                 std.debug.print("    interface = {}\n", .{interface});
@@ -101,90 +105,107 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
 
             const fields_count = try self.readInt(u16); // size of `fields` table
             std.log.debug("fields_count = {}", .{fields_count});
+            var fields = try std.ArrayList(ClassFile.FieldInfo).initCapacity(allocator, fields_count);
+            defer fields.deinit();
             for (0..fields_count) |field_i| {
                 std.log.debug("field {}: ", .{field_i});
-                const FieldInfo = struct {
-                    access_flags: u16, // TODO
-                    name_index: u16,
-                    descriptor_index: u16,
-                    attributes_count: u16,
+                const field_access_flags = try self.readInt(u16);
+                std.debug.print("    access_flags = {}\n", .{field_access_flags});
+                const name_index = try self.readInt(u16);
+                std.debug.print("    name = {}\n", .{constant_pool.get(name_index - 1)});
+                const descriptor_index = try self.readInt(u16);
+                std.debug.print("    descriptor = {}\n", .{constant_pool.get(descriptor_index - 1)});
+                const attributes_count = try self.readInt(u16);
+                std.debug.print("    attributes count = {}\n", .{attributes_count});
 
-                    pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
-                        _ = fmt;
-                        _ = options;
-                        try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{"ClassFile"});
-                        inline for (@typeInfo(@TypeOf(value)).Struct.fields) |field| {
-                            if (field.type == []u8 or field.type == []const u8)
-                                try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) })
-                            else
-                                try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) });
-                        }
-                        try writer.writeAll("}");
-                    }
-                };
-
-                const field_info = try self.readPackedStruct(FieldInfo);
-                std.debug.print("    access_flags = {}\n", .{field_info.access_flags});
-                std.debug.print("    name = {}\n", .{constant_pool.get(field_info.name_index - 1)});
-                std.debug.print("    descriptor = {}\n", .{constant_pool.get(field_info.descriptor_index - 1)});
-                std.debug.print("    attributes count = {}\n", .{field_info.attributes_count});
-                for (0..field_info.attributes_count) |attribute_i| {
+                var attributes = try std.ArrayList(ClassFile.AttributeInfo).initCapacity(allocator, attributes_count);
+                defer attributes.deinit();
+                for (0..attributes_count) |attribute_i| {
                     std.debug.print("    attribute {}: \n", .{attribute_i});
-                    const attribute_info = try self.readPackedStruct(ClassFile.AttributeInfo);
-                    std.debug.print("       name = {}\n", .{constant_pool.get(attribute_info.attribute_name_index - 1)});
-                    std.debug.print("       length = {}\n", .{attribute_info.attribute_length});
-                    if (attribute_info.attribute_length > 0) {
-                        var buf = try allocator.alloc(u8, attribute_info.attribute_length);
-                        defer allocator.free(buf);
+                    const attribute_name_index = try self.readInt(u16);
+                    std.debug.print("       name = {}\n", .{constant_pool.get(attribute_name_index - 1)});
+                    const attribute_length = try self.readInt(u32);
+                    std.debug.print("       length = {}\n", .{attribute_length});
+                    var attribute_info = blk: {
+                        var buf = try allocator.alloc(u8, attribute_length);
                         try self.reader.readNoEof(buf[0..]);
-                        std.debug.print("       data = {any}\n", .{buf});
-                    }
+                        break :blk buf;
+                    };
+                    std.debug.print("       info = {any}\n", .{attribute_info});
+                    const attribute = ClassFile.AttributeInfo{ .attribute_name_index = attribute_name_index, .attribute_length = attribute_length, .info = attribute_info };
+                    attributes.appendAssumeCapacity(attribute);
                 }
+                const field = ClassFile.FieldInfo{ .access_flags = field_access_flags, .name_index = name_index, .descriptor_index = descriptor_index, .attributes_count = attributes_count, .attributes = try attributes.toOwnedSlice() };
+                fields.appendAssumeCapacity(field);
             }
 
             const methods_count = try self.readInt(u16); // size of `methods` table
             std.log.debug("methods_count = {}", .{methods_count});
+            var methods = try std.ArrayList(ClassFile.MethodInfo).initCapacity(allocator, methods_count);
+            defer methods.deinit();
             for (0..methods_count) |method_i| {
                 std.log.debug("method {}: ", .{method_i});
-                const MethodInfo = struct {
-                    access_flags: u16, // TODO
-                    name_index: u16,
-                    descriptor_index: u16,
-                    attributes_count: u16,
+                const method_access_flags = try self.readInt(u16);
+                std.debug.print("    access_flags = {}\n", .{method_access_flags});
+                const name_index = try self.readInt(u16);
+                std.debug.print("    name = {}\n", .{constant_pool.get(name_index - 1)});
+                const descriptor_index = try self.readInt(u16);
+                std.debug.print("    descriptor = {}\n", .{constant_pool.get(descriptor_index - 1)});
+                const attributes_count = try self.readInt(u16);
+                std.debug.print("    attributes count = {}\n", .{attributes_count});
 
-                    pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
-                        _ = fmt;
-                        _ = options;
-                        try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{"ClassFile"});
-                        inline for (@typeInfo(@TypeOf(value)).Struct.fields) |field| {
-                            if (field.type == []u8 or field.type == []const u8)
-                                try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) })
-                            else
-                                try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) });
-                        }
-                        try writer.writeAll("}");
-                    }
-                };
-
-                const method_info = try self.readPackedStruct(MethodInfo);
-                std.debug.print("    access_flags = {}\n", .{method_info.access_flags});
-                std.debug.print("    name = {}\n", .{constant_pool.get(method_info.name_index - 1)});
-                std.debug.print("    descriptor = {}\n", .{constant_pool.get(method_info.descriptor_index - 1)});
-                std.debug.print("    attributes count = {}\n", .{method_info.attributes_count});
-                for (0..method_info.attributes_count) |attribute_i| {
+                var attributes = try std.ArrayList(ClassFile.AttributeInfo).initCapacity(allocator, attributes_count);
+                defer attributes.deinit();
+                for (0..attributes_count) |attribute_i| {
                     std.debug.print("    attribute {}: \n", .{attribute_i});
-                    const attribute_info = try self.readPackedStruct(ClassFile.AttributeInfo);
-                    std.debug.print("       name = {}\n", .{constant_pool.get(attribute_info.attribute_name_index - 1)});
-                    std.debug.print("       length = {}\n", .{attribute_info.attribute_length});
-                    if (attribute_info.attribute_length > 0) {
-                        var buf = try allocator.alloc(u8, attribute_info.attribute_length);
-                        defer allocator.free(buf);
+                    const attribute_name_index = try self.readInt(u16);
+                    std.debug.print("       name = {}\n", .{constant_pool.get(attribute_name_index - 1)});
+                    const attribute_length = try self.readInt(u32);
+                    std.debug.print("       length = {}\n", .{attribute_length});
+                    var attribute_info = blk: {
+                        var buf = try allocator.alloc(u8, attribute_length);
                         try self.reader.readNoEof(buf[0..]);
-                        std.debug.print("       data = {any}\n", .{buf});
-                    }
+                        break :blk buf;
+                    };
+                    std.debug.print("       info = {any}\n", .{attribute_info});
+                    const attribute = ClassFile.AttributeInfo{ .attribute_name_index = attribute_name_index, .attribute_length = attribute_length, .info = attribute_info };
+                    attributes.appendAssumeCapacity(attribute);
                 }
+                const method = ClassFile.MethodInfo{ .access_flags = method_access_flags, .name_index = name_index, .descriptor_index = descriptor_index, .attributes_count = attributes_count, .attributes = try attributes.toOwnedSlice() };
+                methods.appendAssumeCapacity(method);
             }
-            const result = ClassFile{ .version = version, .constant_pool = constant_pool, .access_flags = access_flags, .this_class_index = this_class_index, .super_class_index = super_class_index };
+
+            const attributes_count = try self.readInt(u16); // size of `attributes` table
+            std.log.debug("attributes_count = {}", .{methods_count});
+            var attributes = try std.ArrayList(ClassFile.AttributeInfo).initCapacity(allocator, attributes_count);
+            defer attributes.deinit();
+            for (0..attributes_count) |attribute_i| {
+                std.debug.print("    attribute {}: \n", .{attribute_i});
+                const attribute_name_index = try self.readInt(u16);
+                std.debug.print("       name = {}\n", .{constant_pool.get(attribute_name_index - 1)});
+                const attribute_length = try self.readInt(u32);
+                std.debug.print("       length = {}\n", .{attribute_length});
+                var attribute_info = blk: {
+                    var buf = try allocator.alloc(u8, attribute_length);
+                    try self.reader.readNoEof(buf[0..]);
+                    break :blk buf;
+                };
+                std.debug.print("       info = {any}\n", .{attribute_info});
+                const attribute = ClassFile.AttributeInfo{ .attribute_name_index = attribute_name_index, .attribute_length = attribute_length, .info = attribute_info };
+                attributes.appendAssumeCapacity(attribute);
+            }
+
+            const result = ClassFile{
+                .version = version,
+                .constant_pool = constant_pool,
+                .access_flags = access_flags,
+                .this_class_index = this_class_index,
+                .super_class_index = super_class_index,
+                .interfaces = try interfaces.toOwnedSlice(),
+                .fields = try fields.toOwnedSlice(),
+                .methods = try methods.toOwnedSlice(),
+                .attributes = try attributes.toOwnedSlice(),
+            };
             //std.log.debug("result = {}", .{result});
             return result;
         }
@@ -197,16 +218,14 @@ pub fn classFileParser(backing_reader: anytype) ClassFileParser(@TypeOf(backing_
 
 pub const ClassFile = struct {
     version: Version,
-    constant_pool: std.MultiArrayList(ConstantPoolTagsPayload),
+    constant_pool: std.MultiArrayList(ConstantPoolTagsPayload), // table of structs
     access_flags: AccessFlags,
     this_class_index: u16,
     super_class_index: u16,
-
-    pub const AttributeInfo = struct {
-        attribute_name_index: u16,
-        attribute_length: u32,
-        // info: []u8,
-    };
+    interfaces: []u16, // array of `constant_pool_entry` of type `CONSTANT_Class_info`
+    fields: []FieldInfo, // table of `FieldInfo`
+    methods: []MethodInfo, // table of `MethodInfo`
+    attributes: []AttributeInfo, // table of `AttributeInfo`
 
     pub const Version = packed struct(u32) {
         minor: u16,
@@ -286,6 +305,65 @@ pub const ClassFile = struct {
             }
         }
     };
+    const FieldInfo = struct {
+        access_flags: u16, // TODO
+        name_index: u16,
+        descriptor_index: u16,
+        attributes_count: u16,
+        attributes: []AttributeInfo,
+
+        pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
+            _ = fmt;
+            _ = options;
+            try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{"ClassFile"});
+            inline for (@typeInfo(@TypeOf(value)).Struct.fields) |field| {
+                if (field.type == []u8 or field.type == []const u8)
+                    try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) })
+                else
+                    try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) });
+            }
+            try writer.writeAll("}");
+        }
+
+        pub fn deinit(self: *const FieldInfo, allocator: std.mem.Allocator) void {
+            for (self.attributes) |attribute| attribute.deinit(allocator);
+            allocator.free(self.attributes);
+        }
+    };
+    const MethodInfo = struct {
+        access_flags: u16, // TODO
+        name_index: u16,
+        descriptor_index: u16,
+        attributes_count: u16,
+        attributes: []AttributeInfo,
+
+        pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
+            _ = fmt;
+            _ = options;
+            try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{"ClassFile"});
+            inline for (@typeInfo(@TypeOf(value)).Struct.fields) |field| {
+                if (field.type == []u8 or field.type == []const u8)
+                    try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) })
+                else
+                    try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) });
+            }
+            try writer.writeAll("}");
+        }
+
+        pub fn deinit(self: *const MethodInfo, allocator: std.mem.Allocator) void {
+            for (self.attributes) |attribute| attribute.deinit(allocator);
+            allocator.free(self.attributes);
+        }
+    };
+    pub const AttributeInfo = struct {
+        attribute_name_index: u16,
+        attribute_length: u32,
+        info: []u8,
+
+        pub fn deinit(self: *const AttributeInfo, allocator: std.mem.Allocator) void {
+            allocator.free(self.info);
+        }
+    };
 
     pub fn deinit(self: *const ClassFile, allocator: std.mem.Allocator) void {
         var constant_pool = self.constant_pool;
@@ -301,6 +379,17 @@ pub const ClassFile = struct {
             }
         }
         constant_pool.deinit(allocator);
+        
+        for (self.methods) |method| method.deinit(allocator);
+        allocator.free(self.methods);
+        
+        for (self.fields) |field| field.deinit(allocator);
+        allocator.free(self.fields);
+
+        for (self.attributes) |attribute| attribute.deinit(allocator);
+        allocator.free(self.attributes);
+
+        allocator.free(self.interfaces);
     }
 
     pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
