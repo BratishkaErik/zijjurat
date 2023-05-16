@@ -12,6 +12,8 @@ pub fn main() !void {
     var file = try std.fs.cwd().openFile("HelloWorldApp.class", .{});
     defer file.close();
 
+    const native_endian = @import("builtin").target.cpu.arch.endian();
+    try stdout.print("\x1b[1mEndianess of the host is {}\x1B[0m\n", .{native_endian});
     try stdout.writeAll("\x1B[1mReading entire file into buffer of 4096 bytes...\x1B[0m\n");
     const file_content = try file.readToEndAlloc(allocator, 4096);
     defer allocator.free(file_content);

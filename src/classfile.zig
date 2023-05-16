@@ -6,38 +6,27 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
         reader: backing_reader_type,
 
         pub fn read(self: *const @This(), comptime T: type) !T {
-            switch (@typeInfo(T)) {
-                .Bool => {
-                    const result: T = (try self.read(u1) == 1);
-                    return result;
+            const result = switch (@typeInfo(T)) {
+                .Bool => @bitCast(bool, try self.read(u1)),
+                .Int => try self.reader.readInt(T, std.builtin.Endian.Big),
+                .Enum => try self.reader.readEnum(T, std.builtin.Endian.Big),
+                .Float => |float| blk: {
+                    const uN = std.meta.Int(.unsigned, float.bits);
+                    break :blk @bitCast(T, try self.read(uN));
                 },
-                .Float => |float| {
-                    const uN = @Type(.{ .Int = .{ .bits = float.bits, .signedness = std.builtin.Signedness.unsigned } });
-                    const result: T = @bitCast(T, try self.read(uN));
-                    return result;
-                },
-                .Int => {
-                    const result: T = try self.reader.readInt(T, std.builtin.Endian.Big);
-                    return result;
-                },
-                .Struct => |s| {
+
+                .Struct => |s| blk: {
+                    if (s.backing_integer) |backing_integer| break :blk @bitCast(T, try self.read(backing_integer));
+
                     var result: T = undefined;
-                    inline for (s.fields) |field| {
-                        if (@typeInfo(field.type) == .Int and @typeInfo(field.type).Int.bits % 8 != 0) {
-                            return @bitCast(T, try self.read(s.backing_integer.?));
-                        }
-                    }
                     inline for (s.fields) |field| {
                         @field(result, field.name) = try self.read(field.type);
                     }
-                    return result;
-                },
-                .Enum => {
-                    const result: T = try self.reader.readEnum(T, std.builtin.Endian.Big);
-                    return result;
+                    break :blk result;
                 },
                 else => @compileError("Type " ++ @typeName(T) ++ " is not supported"),
-            }
+            };
+            return result;
         }
 
         pub fn parse(self: *const @This()) error{ InvalidFile, EndOfStream, OutOfMemory }!ClassFile {
@@ -83,8 +72,10 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                         std.debug.print("    Adding {:>2}: {}\n", .{ i, constant_pool_entry });
                         constant_pool.appendAssumeCapacity(constant_pool_entry);
                         if (tag == .CONSTANT_Long or tag == .CONSTANT_Double) {
-                            try constant_pool.append(allocator, .{ .CONSTANT_Reserved = void{} });
                             i += 1;
+                            const reserved = @unionInit(ClassFile.ConstantPoolTagsPayload, "CONSTANT_Reserved", void{});
+                            std.debug.print("    Reserving {:>2}: {}\n", .{ i, reserved });
+                            try constant_pool.append(allocator, reserved);
                         }
                     },
                 }
@@ -129,7 +120,7 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
             defer fields.deinit();
             for (0..fields_count) |field_i| {
                 std.log.debug("field {}: ", .{field_i});
-                const field_access_flags = try self.read(u16);
+                const field_access_flags = try self.read(ClassFile.FieldInfo.AccessFlags);
                 std.debug.print("    access_flags = {}\n", .{field_access_flags});
                 const name_index = try self.read(u16);
                 std.debug.print("    name = {}\n", .{constant_pool.get(name_index - 1)});
@@ -165,7 +156,7 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
             defer methods.deinit();
             for (0..methods_count) |method_i| {
                 std.log.debug("method {}: ", .{method_i});
-                const method_access_flags = try self.read(u16);
+                const method_access_flags = try self.read(ClassFile.MethodInfo.AccessFlags);
                 std.debug.print("    access_flags = {}\n", .{method_access_flags});
                 const name_index = try self.read(u16);
                 std.debug.print("    name = {}\n", .{constant_pool.get(name_index - 1)});
@@ -226,7 +217,6 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                 .methods = try methods.toOwnedSlice(),
                 .attributes = try attributes.toOwnedSlice(),
             };
-            //std.log.debug("result = {}", .{result});
             return result;
         }
     };
@@ -268,14 +258,14 @@ pub const ClassFile = struct {
     pub const ConstantPoolTags = enum(u8) { // sorted by tags, not by sections
         /// Next to CONSTANT_Long or CONSTANT_Double
         CONSTANT_Reserved = 0,
-        
+
         CONSTANT_Utf8 = 1,
-        
+
         CONSTANT_Integer = 3,
         CONSTANT_Float = 4,
         CONSTANT_Long = 5,
         CONSTANT_Double = 6,
-        
+
         CONSTANT_Class = 7,
         CONSTANT_String = 8,
         CONSTANT_Fieldref = 9,
@@ -297,8 +287,8 @@ pub const ClassFile = struct {
         },
         CONSTANT_Integer: u32,
         CONSTANT_Float: f32,
-        CONSTANT_Long: u64, //packed struct(u64) { high_bytes: u32, low_bytes: u32 },
-        CONSTANT_Double: f64, //packed struct(u64) { high_bytes: u32, low_bytes: u32 },
+        CONSTANT_Long: u64,
+        CONSTANT_Double: f64,
         CONSTANT_Class: struct {
             name_index: u16,
         },
@@ -342,11 +332,27 @@ pub const ClassFile = struct {
         }
     };
     const FieldInfo = struct {
-        access_flags: u16, // TODO
+        access_flags: FieldInfo.AccessFlags,
         name_index: u16,
         descriptor_index: u16,
         attributes_count: u16,
         attributes: []AttributeInfo,
+
+        pub const AccessFlags = packed struct(u16) {
+            public: bool,
+            private: bool,
+            protected: bool,
+            static: bool,
+            final: bool,
+            _pad1: u1 = 0,
+            @"volatile": bool,
+            transient: bool,
+            _pad2: u4 = 0,
+            synthetic: bool,
+            _pad3: u1 = 0,
+            @"enum": bool,
+            _pad4: u1 = 0,
+        };
 
         pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
             _ = fmt;
@@ -367,11 +373,28 @@ pub const ClassFile = struct {
         }
     };
     const MethodInfo = struct {
-        access_flags: u16, // TODO
+        access_flags: MethodInfo.AccessFlags,
         name_index: u16,
         descriptor_index: u16,
         attributes_count: u16,
         attributes: []AttributeInfo,
+
+        pub const AccessFlags = packed struct(u16) {
+            public: bool,
+            private: bool,
+            protected: bool,
+            static: bool,
+            final: bool,
+            synchronized: bool,
+            bridge: bool,
+            varargs: bool,
+            native: bool,
+            _pad1: u1 = 0,
+            abstract: bool,
+            strict: bool,
+            synthethic: bool,
+            _pad2: u3 = 0,
+    };
 
         pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
             _ = fmt;
