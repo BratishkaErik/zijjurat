@@ -18,8 +18,8 @@ pub fn main() !void {
     var fbs = std.io.fixedBufferStream(file_content);
 
     try stdout.writeAll("\x1B[1mParsing class file from buffer into \"class_file\" struct...\x1B[0m\n");
-    const class_file_parser = classfile.classFileParser(fbs.reader());
-    const class_file = try class_file_parser.parse(allocator);
+    const class_file_parser = classfile.classFileParser(fbs.reader(), allocator);
+    const class_file = try class_file_parser.parse();
 
     try stdout.writeAll("\x1B[1mFreeing our \"class_file\" struct...\x1B[0m\n");
     class_file.deinit(allocator);
