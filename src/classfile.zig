@@ -75,24 +75,71 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
 
             const this_class_index = try self.readInt(u16);
             std.log.debug("this_class_index = {}", .{this_class_index});
-            std.log.debug("this_class = {}", .{constant_pool.get(this_class_index - 1)});
+            const this_class = constant_pool.get(this_class_index - 1);
+            std.log.debug("this_class = {}", .{this_class});
+            const this_class_name = constant_pool.get(this_class.CONSTANT_Class.name_index - 1);
+            std.log.debug("this_class_name = {}", .{this_class_name});
 
             const super_class_index = try self.readInt(u16);
             std.log.debug("super_class_index = {}", .{super_class_index});
-            std.log.debug("super_class = {}", .{constant_pool.get(super_class_index - 1)});
+            const super_class = constant_pool.get(super_class_index - 1);
+            std.log.debug("super_class = {}", .{super_class});
+            const super_class_name = constant_pool.get(super_class.CONSTANT_Class.name_index - 1);
+            std.log.debug("super_class_name = {}", .{super_class_name});
 
             const interfaces_count = try self.readInt(u16); // size of `interfaces` array
             std.log.debug("interfaces_count = {}", .{interfaces_count});
-            for (0..interfaces_count) |i| {
-                _ = i;
-                @panic("TODO no interfaces in hello world yet...");
+            for (0..interfaces_count) |interface_i| {
+                std.log.debug("interface {}: ", .{interface_i});
+                const interface_index = try self.readInt(u16);
+                std.debug.print("    interface_index = {}\n", .{interface_index});
+                const interface = constant_pool.get(interface_index - 1);
+                std.debug.print("    interface = {}\n", .{interface});
+                const interface_name = constant_pool.get(interface.CONSTANT_Class.name_index - 1);
+                std.debug.print("    interface_name = {}\n", .{interface_name});
             }
 
             const fields_count = try self.readInt(u16); // size of `fields` table
             std.log.debug("fields_count = {}", .{fields_count});
-            for (0..fields_count) |i| {
-                _ = i;
-                @panic("TODO no fields in hello world yet...");
+            for (0..fields_count) |field_i| {
+                std.log.debug("field {}: ", .{field_i});
+                const FieldInfo = struct {
+                    access_flags: u16, // TODO
+                    name_index: u16,
+                    descriptor_index: u16,
+                    attributes_count: u16,
+
+                    pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
+                        _ = fmt;
+                        _ = options;
+                        try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{"ClassFile"});
+                        inline for (@typeInfo(@TypeOf(value)).Struct.fields) |field| {
+                            if (field.type == []u8 or field.type == []const u8)
+                                try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) })
+                            else
+                                try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) });
+                        }
+                        try writer.writeAll("}");
+                    }
+                };
+
+                const field_info = try self.readPackedStruct(FieldInfo);
+                std.debug.print("    access_flags = {}\n", .{field_info.access_flags});
+                std.debug.print("    name = {}\n", .{constant_pool.get(field_info.name_index - 1)});
+                std.debug.print("    descriptor = {}\n", .{constant_pool.get(field_info.descriptor_index - 1)});
+                std.debug.print("    attributes count = {}\n", .{field_info.attributes_count});
+                for (0..field_info.attributes_count) |attribute_i| {
+                    std.debug.print("    attribute {}: \n", .{attribute_i});
+                    const attribute_info = try self.readPackedStruct(ClassFile.AttributeInfo);
+                    std.debug.print("       name = {}\n", .{constant_pool.get(attribute_info.attribute_name_index - 1)});
+                    std.debug.print("       length = {}\n", .{attribute_info.attribute_length});
+                    if (attribute_info.attribute_length > 0) {
+                        var buf = try allocator.alloc(u8, attribute_info.attribute_length);
+                        defer allocator.free(buf);
+                        try self.reader.readNoEof(buf[0..]);
+                        std.debug.print("       data = {any}\n", .{buf});
+                    }
+                }
             }
 
             const methods_count = try self.readInt(u16); // size of `methods` table
