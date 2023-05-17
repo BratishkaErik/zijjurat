@@ -10,11 +10,6 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                 .Bool => @bitCast(bool, try self.read(u1)),
                 .Int => try self.reader.readInt(T, std.builtin.Endian.Big),
                 .Enum => try self.reader.readEnum(T, std.builtin.Endian.Big),
-                .Float => |float| blk: {
-                    const uN = std.meta.Int(.unsigned, float.bits);
-                    break :blk @bitCast(T, try self.read(uN));
-                },
-
                 .Struct => |s| blk: {
                     // if it is packed struct and we need to read it as int
                     if (s.backing_integer) |backing_integer| break :blk @bitCast(T, try self.read(backing_integer));
@@ -50,7 +45,6 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                         const payload_field = s.fields[1];
 
                         const runtime_tag = self.read(tag_field.type) catch @panic("This tag is unknown");
-                        //break :blk T{ .len = len, .ptr = ptr };
                         switch (runtime_tag) {
                             inline else => |comptime_tag| {
                                 const payload_type = std.meta.TagPayloadByName(payload_field.type, @tagName(comptime_tag));
@@ -65,23 +59,25 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                     inline for (s.fields) |field| {
                         // special case for `constant_pool`
                         const field_value = if (comptime std.mem.eql(u8, field.name, "constant_pool")) constant_pool: {
+                            const log_scoped = std.log.scoped(.FillConstantPool);
+
                             const count_type = std.meta.fields(field.type)[0].type;
                             const ptr_child_type = std.meta.Child(std.meta.fields(field.type)[1].type);
 
                             const count = try self.read(count_type); // size of table + 1
-                            std.log.debug("constant_pool_count = {}", .{count});
+                            log_scoped.debug("constant_pool_count = {}", .{count});
 
                             var constant_pool_list = try std.ArrayList(ptr_child_type).initCapacity(self.allocator, count - 1);
                             var constant_pool_i: u16 = 1;
                             constant_pool_loop: while (constant_pool_i < count) : (constant_pool_i += 1) {
                                 const constant_pool_entry = try self.read(ptr_child_type);
-                                std.debug.print("    Adding {:>2}: {}\n", .{ constant_pool_i, constant_pool_entry });
+                                log_scoped.debug("Adding {:>2}: {}", .{ constant_pool_i, constant_pool_entry });
                                 constant_pool_list.appendAssumeCapacity(constant_pool_entry);
                                 switch (constant_pool_entry.tag) {
                                     .CONSTANT_Long, .CONSTANT_Double => {
-                                        const reserved_entry: ptr_child_type = .{ .tag = .CONSTANT_Reserved, .payload = .{ .CONSTANT_Reserved = 0 } };
+                                        const reserved_entry: ptr_child_type = .{ .tag = .CONSTANT_Reserved, .payload = .{ .CONSTANT_Reserved = {} } };
                                         constant_pool_i += 1;
-                                        std.debug.print("    Reserving {:>2}: {}\n", .{ constant_pool_i, reserved_entry });
+                                        log_scoped.debug("Reserving {:>2}: {}", .{ constant_pool_i, reserved_entry });
                                         try constant_pool_list.ensureUnusedCapacity(1);
                                         constant_pool_list.appendAssumeCapacity(reserved_entry);
                                     },
@@ -100,6 +96,7 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                     }
                     break :blk result;
                 },
+                .Void => void{},
                 else => @compileError("Type " ++ @typeName(T) ++ " is not supported"),
             };
             return result;
@@ -130,6 +127,39 @@ pub const ClassFile = struct {
         ptr: [*]struct {
             tag: ConstantPoolTags,
             payload: ConstantPoolPayloads,
+
+            pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
+                _ = fmt;
+                _ = options;
+                const tagged_payload: ConstantPoolTaggedPayloads = switch (value.tag) {
+                    inline else => |comptime_tag| @unionInit(ConstantPoolTaggedPayloads, @tagName(comptime_tag), @field(value.payload, @tagName(comptime_tag))),
+                };
+                switch (tagged_payload) {
+                    inline .CONSTANT_Reserved => |payload, tag| {
+                        try writer.print("\x1b[31m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m ", .{ @tagName(tag), @TypeOf(payload), payload });
+                    },
+                    inline .CONSTANT_Integer, .CONSTANT_Float, .CONSTANT_Long, .CONSTANT_Double => |payload, tag| {
+                        const basic_value = switch (tag) {
+                            .CONSTANT_Integer => @bitCast(u32, payload.bytes),
+                            .CONSTANT_Float => @bitCast(f32, @bitCast(u32, payload.bytes)),
+                            .CONSTANT_Long => (@as(u64, payload.high_bytes) << 32) + payload.low_bytes,
+                            .CONSTANT_Double => @bitCast(f64, (@as(u64, payload.high_bytes) << 32) + payload.low_bytes),
+                            else => unreachable,
+                        };
+                        try writer.print("\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m ", .{ @tagName(tag), @TypeOf(basic_value), basic_value });
+                    },
+                    inline .CONSTANT_Utf8 => |payload, tag| {
+                        try writer.print("\x1b[36m{s}\x1b[0m: \x1b[33m[]u8\x1b[0m = \x1b[35m{s}\x1b[0m ", .{ @tagName(tag), payload.ptr[0..payload.len] });
+                    },
+                    inline else => |payload, tag| {
+                        try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{@tagName(tag)});
+                        inline for (@typeInfo(@TypeOf(payload)).Struct.fields) |field| {
+                            try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m, ", .{ field.name, field.type, @field(payload, field.name) });
+                        }
+                        try writer.writeAll("}");
+                    },
+                }
+            }
         },
     },
     access_flags: packed struct(u16) {
@@ -190,15 +220,25 @@ pub const ClassFile = struct {
         //CONSTANT_Package = 20,
     };
     pub const ConstantPoolPayloads = union {
-        CONSTANT_Reserved: u0,
+        CONSTANT_Reserved: void,
         CONSTANT_Utf8: struct {
             len: u16,
             ptr: [*]u8,
         },
-        CONSTANT_Integer: u32,
-        CONSTANT_Float: f32,
-        CONSTANT_Long: u64,
-        CONSTANT_Double: f64,
+        CONSTANT_Integer: struct {
+            bytes: u32,
+        },
+        CONSTANT_Float: struct {
+            bytes: u32,
+        },
+        CONSTANT_Long: struct {
+            high_bytes: u32,
+            low_bytes: u32,
+        },
+        CONSTANT_Double: struct {
+            high_bytes: u32,
+            low_bytes: u32,
+        },
         CONSTANT_Class: struct {
             name_index: u16,
         },
@@ -217,6 +257,11 @@ pub const ClassFile = struct {
             name_index: u16,
             descriptor_index: u16,
         },
+    };
+    pub const ConstantPoolTaggedPayloads = blk: {
+        var payloads_info = @typeInfo(ConstantPoolPayloads);
+        payloads_info.Union.tag_type = ConstantPoolTags;
+        break :blk @Type(payloads_info);
     };
     comptime {
         inline for (std.meta.fields(ConstantPoolTags), std.meta.fields(ConstantPoolPayloads)) |tag, payload| {
@@ -338,7 +383,8 @@ pub const ClassFile = struct {
     pub fn deinit(self: *const ClassFile, allocator: std.mem.Allocator) void {
         const constant_pool = self.constant_pool.ptr[0 .. self.constant_pool.count - 1];
         for (constant_pool, 0..) |constant_pool_entry, i| {
-            std.debug.print("    Freeing {:>2}: {}\n", .{ i + 1, constant_pool_entry });
+            const log_scoped = std.log.scoped(.FreeConstantPool);
+            log_scoped.debug("Freeing {:>2}: {}", .{ i + 1, constant_pool_entry });
             switch (constant_pool_entry.tag) {
                 .CONSTANT_Utf8 => {
                     const payload = constant_pool_entry.payload.CONSTANT_Utf8;

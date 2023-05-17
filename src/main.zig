@@ -2,10 +2,36 @@ const std = @import("std");
 const types = @import("types.zig");
 const classfile = @import("classfile.zig");
 
+pub const std_options = struct {
+    pub const fmt_max_depth = 10;
+
+    pub fn logFn(
+        comptime message_level: std.log.Level,
+        comptime scope: @TypeOf(.enum_literal),
+        comptime format: []const u8,
+        args: anytype,
+    ) void {
+        const level_txt = comptime switch (message_level) {
+            .err => "[ERROR]: ",
+            .warn => "[WARN ]: ",
+            .info => "[INFO ]: ",
+            .debug => "[DEBUG]: ",
+        };
+
+        const prefix2 = if (scope == .default) "" else "[\x1b[90m" ++ @tagName(scope) ++ "\x1b[0m] ";
+        const stderr = std.io.getStdErr().writer();
+        std.debug.getStderrMutex().lock();
+        defer std.debug.getStderrMutex().unlock();
+
+        nosuspend stderr.print(level_txt ++ prefix2 ++ format ++ "\x1b[0m\n", args) catch return;
+    }
+};
+
 pub fn main() !void {
-    const stdout = std.io.getStdOut().writer();
+    var timer = try std.time.Timer.start();
+
     const native_endian = @import("builtin").target.cpu.arch.endian();
-    try stdout.print("\x1b[1mEndianess of the host is {}\x1B[0m\n", .{native_endian});
+    std.log.debug("\x1b[1mEndianess of the host is {}\x1B[0m", .{native_endian});
 
     var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
     defer _ = gpa.deinit();
@@ -15,12 +41,14 @@ pub fn main() !void {
     inline for (.{ "HelloWorldApp.class", "Isomething.class" }) |file_name| {
         var file = try current_dir.openFile(file_name, .{});
         defer file.close();
-        try stdout.print("\x1B[1mReading file \"{s}\" into buffer of 4096 bytes...\x1B[0m\n", .{file_name});
+        const log_scoped = std.log.scoped(.FileReadingStep);
+
+        log_scoped.info("\x1B[1mReading file \"{s}\" into buffer of 4096 bytes...", .{file_name});
         const file_content = try file.readToEndAlloc(allocator, 4096);
         defer allocator.free(file_content);
         var fbs = std.io.fixedBufferStream(file_content);
 
-        try stdout.writeAll("\x1B[1mParsing class file from buffer into \"class_file\" struct...\x1B[0m\n");
+        log_scoped.info("\x1B[1mParsing class file from buffer into \"class_file\" struct...", .{});
         const class_file_parser = classfile.classFileParser(fbs.reader(), allocator);
         const class_file = try class_file_parser.parse();
 
@@ -50,9 +78,12 @@ pub fn main() !void {
             std.log.debug("Size of class_file struct is {} ({} bits)", .{ @sizeOf(@TypeOf(class_file)), @bitSizeOf(@TypeOf(class_file)) });
         }
 
-        try stdout.writeAll("\x1B[1mFreeing our \"class_file\" struct...\x1B[0m\n");
+        log_scoped.info("\x1B[1mFreeing our \"class_file\" struct...", .{});
         class_file.deinit(allocator);
     }
+
+    const time_passed = timer.read();
+    std.log.debug("All operations took {} ms ({} ns)", .{ time_passed / std.time.ns_per_ms, time_passed });
 }
 
 test {
