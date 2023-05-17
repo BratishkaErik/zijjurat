@@ -27,17 +27,17 @@ pub fn main() !void {
         {
             std.log.debug("version = {}", .{class_file.version});
             std.log.debug("access_flags = {}", .{class_file.access_flags});
-            
-            const constant_pool = class_file.constant_pool.ptr[0..class_file.constant_pool.count - 1];
+
+            const constant_pool = class_file.constant_pool.ptr[0 .. class_file.constant_pool.count - 1];
 
             const this_class = constant_pool[class_file.this_class_index - 1];
-            const this_class_name = constant_pool[this_class.CONSTANT_Class.name_index - 1];
+            const this_class_name = constant_pool[this_class.payload.CONSTANT_Class.name_index - 1];
             std.log.debug("this_class_name = {}", .{this_class_name});
-            
+
             const super_class = constant_pool[class_file.super_class_index - 1];
-            const super_class_name = constant_pool[super_class.CONSTANT_Class.name_index - 1];
+            const super_class_name = constant_pool[super_class.payload.CONSTANT_Class.name_index - 1];
             std.log.debug("super_class = {}", .{super_class_name});
-            
+
             const interfaces = class_file.interfaces.ptr[0..class_file.interfaces.len];
             std.log.debug("interfaces = {any}", .{interfaces});
             const fields = class_file.fields.ptr[0..class_file.fields.len];

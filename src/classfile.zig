@@ -44,23 +44,42 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
 
                         break :blk T{ .len = len, .ptr = ptr };
                     }
+                    // if it is our custom tagged union
+                    if (std.meta.fieldIndex(T, "tag") == 0 and std.meta.fieldIndex(T, "payload") == 1) {
+                        const tag_field = s.fields[0];
+                        const payload_field = s.fields[1];
+
+                        const runtime_tag = self.read(tag_field.type) catch @panic("This tag is unknown");
+                        //break :blk T{ .len = len, .ptr = ptr };
+                        switch (runtime_tag) {
+                            inline else => |comptime_tag| {
+                                const payload_type = std.meta.TagPayloadByName(payload_field.type, @tagName(comptime_tag));
+                                const payload_value = try self.read(payload_type);
+                                const payload = @unionInit(payload_field.type, @tagName(comptime_tag), payload_value);
+                                break :blk T{ .tag = comptime_tag, .payload = payload };
+                            },
+                        }
+                    }
 
                     var result: T = undefined;
                     inline for (s.fields) |field| {
                         // special case for `constant_pool`
                         const field_value = if (comptime std.mem.eql(u8, field.name, "constant_pool")) constant_pool: {
-                            const count = try self.read(u16); // size of table + 1
+                            const count_type = std.meta.fields(field.type)[0].type;
+                            const ptr_child_type = std.meta.Child(std.meta.fields(field.type)[1].type);
+
+                            const count = try self.read(count_type); // size of table + 1
                             std.log.debug("constant_pool_count = {}", .{count});
 
-                            var constant_pool_list = try std.ArrayList(ClassFile.ConstantPoolTaggedEntries).initCapacity(self.allocator, count - 1);
+                            var constant_pool_list = try std.ArrayList(ptr_child_type).initCapacity(self.allocator, count - 1);
                             var constant_pool_i: u16 = 1;
                             constant_pool_loop: while (constant_pool_i < count) : (constant_pool_i += 1) {
-                                const constant_pool_entry = try self.read(ClassFile.ConstantPoolTaggedEntries);
+                                const constant_pool_entry = try self.read(ptr_child_type);
                                 std.debug.print("    Adding {:>2}: {}\n", .{ constant_pool_i, constant_pool_entry });
                                 constant_pool_list.appendAssumeCapacity(constant_pool_entry);
-                                switch (constant_pool_entry) {
+                                switch (constant_pool_entry.tag) {
                                     .CONSTANT_Long, .CONSTANT_Double => {
-                                        const reserved_entry: ClassFile.ConstantPoolTaggedEntries = .{ .CONSTANT_Reserved = 0 };
+                                        const reserved_entry: ptr_child_type = .{ .tag = .CONSTANT_Reserved, .payload = .{ .CONSTANT_Reserved = 0 } };
                                         constant_pool_i += 1;
                                         std.debug.print("    Reserving {:>2}: {}\n", .{ constant_pool_i, reserved_entry });
                                         try constant_pool_list.ensureUnusedCapacity(1);
@@ -72,40 +91,24 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
 
                             break :constant_pool field.type{ .count = count, .ptr = (try constant_pool_list.toOwnedSlice()).ptr };
                         } else try self.read(field.type);
+
+                        if (field.default_value) |default_value_ptr| {
+                            const default_value = @ptrCast(*align(1) const field.type, default_value_ptr).*;
+                            if (field_value != default_value) return @field(anyerror, &[_]u8{std.ascii.toUpper(field.name[0])} ++ field.name[1..] ++ "NotEqualToDefault");
+                        }
                         @field(result, field.name) = field_value;
                     }
                     break :blk result;
-                },
-                .Union => |u| blk: {
-                    const int_type_of_runtime_tag = u.tag_type orelse @compileError("no");
-                    const runtime_tag = self.read(int_type_of_runtime_tag) catch @panic("This tag is unknown");
-                    switch (runtime_tag) {
-                        inline else => |comptime_tag| {
-                            const payload_type = std.meta.TagPayload(T, comptime_tag);
-                            const payload = try self.read(payload_type);
-                            const tagged_payload = @unionInit(T, @tagName(comptime_tag), payload);
-                            break :blk tagged_payload;
-                        },
-                    }
                 },
                 else => @compileError("Type " ++ @typeName(T) ++ " is not supported"),
             };
             return result;
         }
 
-        pub fn parse(self: *const @This()) error{ InvalidFile, OutOfMemory }!ClassFile {
-            const magic = self.read(u32) catch return error.InvalidFile;
-            {
-                const magic_hex = std.fmt.bytesToHex(std.mem.toBytes(std.mem.bigToNative(u32, magic)), std.fmt.Case.upper);
-                std.log.debug("magic = 0x{s}", .{magic_hex});
-            }
-            if (magic != 0xCAFEBABE) {
-                return error.InvalidFile;
-            }
-
+        pub fn parse(self: *const @This()) !ClassFile {
             const result: ClassFile = self.read(ClassFile) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
-                error.EndOfStream => return error.InvalidFile,
+                else => |e| return e,
             };
             return result;
         }
@@ -117,13 +120,17 @@ pub fn classFileParser(backing_reader: anytype, allocator: std.mem.Allocator) Cl
 }
 
 pub const ClassFile = struct {
+    magic: u32 = 0xCAFEBABE,
     version: struct {
         minor: u16,
         major: u16,
     },
     constant_pool: struct {
         count: u16, // len + 1
-        ptr: [*]ConstantPoolTaggedEntries,
+        ptr: [*]struct {
+            tag: ConstantPoolTags,
+            payload: ConstantPoolPayloads,
+        },
     },
     access_flags: packed struct(u16) {
         public: bool,
@@ -182,7 +189,7 @@ pub const ClassFile = struct {
         //CONSTANT_Module = 19,
         //CONSTANT_Package = 20,
     };
-    pub const ConstantPoolTaggedEntries = union(ConstantPoolTags) {
+    pub const ConstantPoolPayloads = union {
         CONSTANT_Reserved: u0,
         CONSTANT_Utf8: struct {
             len: u16,
@@ -210,30 +217,13 @@ pub const ClassFile = struct {
             name_index: u16,
             descriptor_index: u16,
         },
-
-        pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
-            _ = fmt;
-            _ = options;
-            switch (value) {
-                inline .CONSTANT_Reserved => |payload, tag| {
-                    try writer.print("\x1b[31m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m ", .{ @tagName(tag), @TypeOf(payload), payload });
-                },
-                inline .CONSTANT_Integer, .CONSTANT_Float, .CONSTANT_Long, .CONSTANT_Double => |payload, tag| {
-                    try writer.print("\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m ", .{ @tagName(tag), @TypeOf(payload), payload });
-                },
-                inline .CONSTANT_Utf8 => |payload, tag| {
-                    try writer.print("\x1b[36m{s}\x1b[0m: \x1b[33m[]u8\x1b[0m = \x1b[35m{s}\x1b[0m ", .{ @tagName(tag), payload.ptr[0..payload.len] });
-                },
-                inline else => |payload, tag| {
-                    try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{@tagName(tag)});
-                    inline for (@typeInfo(@TypeOf(payload)).Struct.fields) |field| {
-                        try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m, ", .{ field.name, field.type, @field(payload, field.name) });
-                    }
-                    try writer.writeAll("}");
-                },
-            }
-        }
     };
+    comptime {
+        inline for (std.meta.fields(ConstantPoolTags), std.meta.fields(ConstantPoolPayloads)) |tag, payload| {
+            if (!std.mem.eql(u8, tag.name, payload.name)) @compileError(tag.name ++ " from enum and " ++ payload.name ++ " from union are different names ");
+        }
+    }
+
     const FieldInfo = struct {
         access_flags: packed struct(u16) {
             public: bool,
@@ -349,8 +339,9 @@ pub const ClassFile = struct {
         const constant_pool = self.constant_pool.ptr[0 .. self.constant_pool.count - 1];
         for (constant_pool, 0..) |constant_pool_entry, i| {
             std.debug.print("    Freeing {:>2}: {}\n", .{ i + 1, constant_pool_entry });
-            switch (constant_pool_entry) {
-                .CONSTANT_Utf8 => |payload| {
+            switch (constant_pool_entry.tag) {
+                .CONSTANT_Utf8 => {
+                    const payload = constant_pool_entry.payload.CONSTANT_Utf8;
                     allocator.free(payload.ptr[0..payload.len]);
                 },
                 inline else => continue,
