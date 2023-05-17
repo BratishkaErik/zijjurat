@@ -57,13 +57,20 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
             const allocator = self.allocator;
 
             const magic = try self.read(u32);
+            {
+                const magic_hex = std.fmt.bytesToHex(std.mem.toBytes(std.mem.bigToNative(u32, magic)), std.fmt.Case.upper);
+                std.log.debug("magic = 0x{s}", .{magic_hex});
+            }
             if (magic != 0xCAFEBABE) {
                 return error.InvalidFile;
             }
 
             const version = try self.read(ClassFile.Version);
+            std.log.debug("version = {}", .{version});
 
             const constant_pool_count = try self.read(u16); // size of table + 1
+            std.log.debug("constant_pool_count = {}", .{constant_pool_count});
+
             var constant_pool: std.MultiArrayList(ClassFile.ConstantPoolTagsPayload) = .{};
             try constant_pool.ensureTotalCapacity(allocator, constant_pool_count);
             var i: u16 = 1;
@@ -74,11 +81,13 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                         const payload_type = std.meta.TagPayload(ClassFile.ConstantPoolTagsPayload, tag);
                         const info = try self.read(payload_type);
                         const constant_pool_entry = @unionInit(ClassFile.ConstantPoolTagsPayload, @tagName(tag), info);
+                        std.debug.print("    Adding {:>2}: {}\n", .{ i, constant_pool_entry });
                         constant_pool.appendAssumeCapacity(constant_pool_entry);
                         switch (tag) {
                             .CONSTANT_Long, .CONSTANT_Double => {
                                 const reserved_entry: ClassFile.ConstantPoolTagsPayload = .{ .CONSTANT_Reserved = 0 };
                                 i += 1;
+                                std.debug.print("    Reserving {:>2}: {}\n", .{ i, reserved_entry });
                                 try constant_pool.ensureUnusedCapacity(allocator, 1);
                                 constant_pool.appendAssumeCapacity(reserved_entry);
                             },
@@ -89,41 +98,69 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
             }
 
             const access_flags = try self.read(ClassFile.AccessFlags);
+            std.log.debug("access_flags = {}", .{access_flags});
 
             const this_class_index = try self.read(u16);
+            std.log.debug("this_class_index = {}", .{this_class_index});
+            const this_class = constant_pool.get(this_class_index - 1);
+            std.log.debug("this_class = {}", .{this_class});
+            const this_class_name = constant_pool.get(this_class.CONSTANT_Class.name_index - 1);
+            std.log.debug("this_class_name = {}", .{this_class_name});
 
             const super_class_index = try self.read(u16);
+            std.log.debug("super_class_index = {}", .{super_class_index});
+            const super_class = constant_pool.get(super_class_index - 1);
+            std.log.debug("super_class = {}", .{super_class});
+            const super_class_name = constant_pool.get(super_class.CONSTANT_Class.name_index - 1);
+            std.log.debug("super_class_name = {}", .{super_class_name});
 
             const interfaces_count = try self.read(u16); // size of `interfaces` array
+            std.log.debug("interfaces_count = {}", .{interfaces_count});
             var interfaces = try std.ArrayList(u16).initCapacity(allocator, interfaces_count);
             defer interfaces.deinit();
-            for (0..interfaces_count) |_| {
+            for (0..interfaces_count) |interface_i| {
                 const interface_index = try self.read(u16);
                 interfaces.appendAssumeCapacity(interface_index);
+                std.debug.print("    interface {}: {}\n", .{ interface_i, interface_index });
+
+                std.debug.print("    interface_index = {}\n", .{interface_index});
+                const interface = constant_pool.get(interface_index - 1);
+                std.debug.print("    interface = {}\n", .{interface});
+                const interface_name = constant_pool.get(interface.CONSTANT_Class.name_index - 1);
+                std.debug.print("    interface_name = {}\n", .{interface_name});
             }
 
             const fields_count = try self.read(u16); // size of `fields` table
+            std.log.debug("fields_count = {}", .{fields_count});
+
             var fields = try std.ArrayList(ClassFile.FieldInfo).initCapacity(allocator, fields_count);
             defer fields.deinit();
-            for (0..fields_count) |_| {
+            for (0..fields_count) |field_i| {
                 const field = try self.read(ClassFile.FieldInfo);
                 fields.appendAssumeCapacity(field);
+                _ = field_i;
+                //std.debug.print("    field {}: {}\n", .{field_i, field});
             }
 
             const methods_count = try self.read(u16); // size of `methods` table
+            std.log.debug("methods_count = {}", .{methods_count});
             var methods = try std.ArrayList(ClassFile.MethodInfo).initCapacity(allocator, methods_count);
             defer methods.deinit();
-            for (0..methods_count) |_| {
+            for (0..methods_count) |method_i| {
                 const method = try self.read(ClassFile.MethodInfo);
                 methods.appendAssumeCapacity(method);
+                _ = method_i;
+                //std.debug.print("    method {}: {}\n", .{method_i, method});
             }
 
             const attributes_count = try self.read(u16); // size of `attributes` table
+            std.log.debug("attributes_count = {}", .{methods_count});
             var attributes = try std.ArrayList(ClassFile.AttributeInfo).initCapacity(allocator, attributes_count);
             defer attributes.deinit();
-            for (0..attributes_count) |_| {
+            for (0..attributes_count) |attribute_i| {
                 const attribute = try self.read(ClassFile.AttributeInfo);
                 attributes.appendAssumeCapacity(attribute);
+                std.debug.print("    attribute {}: {}\n", .{ attribute_i, attribute });
             }
 
             const result = ClassFile{
@@ -227,6 +264,29 @@ pub const ClassFile = struct {
             name_index: u16,
             descriptor_index: u16,
         },
+
+        pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
+            _ = fmt;
+            _ = options;
+            switch (value) {
+                inline .CONSTANT_Reserved => |payload, tag| {
+                    try writer.print("\x1b[31m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m", .{ @tagName(tag), @TypeOf(payload), payload });
+                },
+                inline .CONSTANT_Integer, .CONSTANT_Float, .CONSTANT_Long, .CONSTANT_Double => |payload, tag| {
+                    try writer.print("\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m", .{ @tagName(tag), @TypeOf(payload), payload });
+                },
+                inline else => |payload, tag| {
+                    try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{@tagName(tag)});
+                    inline for (@typeInfo(@TypeOf(payload)).Struct.fields) |field| {
+                        if (field.type == []u8 or field.type == []const u8)
+                            try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m, ", .{ field.name, field.type, @field(payload, field.name) })
+                        else
+                            try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m, ", .{ field.name, field.type, @field(payload, field.name) });
+                    }
+                    try writer.writeAll("}");
+                },
+            }
+        }
     };
     const FieldInfo = struct {
         access_flags: FieldInfo.AccessFlags,
@@ -250,6 +310,19 @@ pub const ClassFile = struct {
             @"enum": bool,
             _pad4: u1 = 0,
         };
+
+        pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
+            _ = fmt;
+            _ = options;
+            try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{"ClassFile"});
+            inline for (@typeInfo(@TypeOf(value)).Struct.fields) |field| {
+                if (field.type == []u8 or field.type == []const u8)
+                    try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) })
+                else
+                    try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) });
+            }
+            try writer.writeAll("}");
+        }
 
         pub fn deinit(self: *const FieldInfo, allocator: std.mem.Allocator) void {
             for (self.attributes) |attribute| attribute.deinit(allocator);
@@ -280,6 +353,19 @@ pub const ClassFile = struct {
             _pad2: u3 = 0,
         };
 
+        pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
+            _ = fmt;
+            _ = options;
+            try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{"ClassFile"});
+            inline for (@typeInfo(@TypeOf(value)).Struct.fields) |field| {
+                if (field.type == []u8 or field.type == []const u8)
+                    try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) })
+                else
+                    try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) });
+            }
+            try writer.writeAll("}");
+        }
+
         pub fn deinit(self: *const MethodInfo, allocator: std.mem.Allocator) void {
             for (self.attributes) |attribute| attribute.deinit(allocator);
             allocator.free(self.attributes);
@@ -297,8 +383,10 @@ pub const ClassFile = struct {
 
     pub fn deinit(self: *const ClassFile, allocator: std.mem.Allocator) void {
         var constant_pool = self.constant_pool;
-        for (constant_pool.items(.tags), 0..) |_, i| {
+        for (constant_pool.items(.tags), 0..) |tag, i| {
+            _ = tag;
             const constant_pool_entry = self.constant_pool.get(i);
+            std.debug.print("    Freeing {:>2}: {}\n", .{ i + 1, constant_pool_entry });
             switch (constant_pool_entry) {
                 .CONSTANT_Utf8 => |payload| {
                     allocator.free(payload.bytes);
@@ -318,5 +406,18 @@ pub const ClassFile = struct {
         allocator.free(self.attributes);
 
         allocator.free(self.interfaces);
+    }
+
+    pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
+        _ = fmt;
+        _ = options;
+        try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{"ClassFile"});
+        inline for (@typeInfo(@TypeOf(value)).Struct.fields) |field| {
+            if (field.type == []u8 or field.type == []const u8)
+                try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) })
+            else
+                try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) });
+        }
+        try writer.writeAll("}");
     }
 };
