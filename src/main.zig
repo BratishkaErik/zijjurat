@@ -3,7 +3,12 @@ const types = @import("types.zig");
 const classfile = @import("classfile.zig");
 
 pub const std_options = struct {
-    pub const fmt_max_depth = 10;
+    pub const fmt_max_depth = 7;
+
+    pub const log_level = switch (@import("builtin").mode) {
+        .Debug => .debug,
+        .ReleaseSafe, .ReleaseFast, .ReleaseSmall => .info,
+    };
 
     pub fn logFn(
         comptime message_level: std.log.Level,

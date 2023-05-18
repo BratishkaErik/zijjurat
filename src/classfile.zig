@@ -7,7 +7,6 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
 
         pub fn read(self: *const @This(), comptime T: type) !T {
             const result = switch (@typeInfo(T)) {
-                .Bool => @bitCast(bool, try self.read(u1)),
                 .Int => try self.reader.readInt(T, std.builtin.Endian.Big),
                 .Enum => try self.reader.readEnum(T, std.builtin.Endian.Big),
                 .Struct => |s| blk: {
