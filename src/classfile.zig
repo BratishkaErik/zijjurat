@@ -62,8 +62,7 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                                 const length = try self.read(u16);
                                 var buf = try allocator.alloc(u8, length);
                                 try self.reader.readNoEof(buf[0..]);
-                                const info = payload_type{ .length = length, .bytes = buf };
-                                break :blk info;
+                                break :blk buf;
                             },
                             .CONSTANT_Reserved => unreachable,
                             else => try self.read(payload_type),
@@ -143,10 +142,10 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                         break :blk buf;
                     };
                     std.debug.print("       info = {any}\n", .{attribute_info});
-                    const attribute = ClassFile.AttributeInfo{ .attribute_name_index = attribute_name_index, .attribute_length = attribute_length, .info = attribute_info };
+                    const attribute = ClassFile.AttributeInfo{ .attribute_name_index = attribute_name_index, .info = attribute_info };
                     attributes.appendAssumeCapacity(attribute);
                 }
-                const field = ClassFile.FieldInfo{ .access_flags = field_access_flags, .name_index = name_index, .descriptor_index = descriptor_index, .attributes_count = attributes_count, .attributes = try attributes.toOwnedSlice() };
+                const field = ClassFile.FieldInfo{ .access_flags = field_access_flags, .name_index = name_index, .descriptor_index = descriptor_index, .attributes = try attributes.toOwnedSlice() };
                 fields.appendAssumeCapacity(field);
             }
 
@@ -179,10 +178,10 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                         break :blk buf;
                     };
                     std.debug.print("       info = {any}\n", .{attribute_info});
-                    const attribute = ClassFile.AttributeInfo{ .attribute_name_index = attribute_name_index, .attribute_length = attribute_length, .info = attribute_info };
+                    const attribute = ClassFile.AttributeInfo{ .attribute_name_index = attribute_name_index, .info = attribute_info };
                     attributes.appendAssumeCapacity(attribute);
                 }
-                const method = ClassFile.MethodInfo{ .access_flags = method_access_flags, .name_index = name_index, .descriptor_index = descriptor_index, .attributes_count = attributes_count, .attributes = try attributes.toOwnedSlice() };
+                const method = ClassFile.MethodInfo{ .access_flags = method_access_flags, .name_index = name_index, .descriptor_index = descriptor_index, .attributes = try attributes.toOwnedSlice() };
                 methods.appendAssumeCapacity(method);
             }
 
@@ -202,7 +201,7 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                     break :blk buf;
                 };
                 std.debug.print("       info = {any}\n", .{attribute_info});
-                const attribute = ClassFile.AttributeInfo{ .attribute_name_index = attribute_name_index, .attribute_length = attribute_length, .info = attribute_info };
+                const attribute = ClassFile.AttributeInfo{ .attribute_name_index = attribute_name_index, .info = attribute_info };
                 attributes.appendAssumeCapacity(attribute);
             }
 
@@ -281,10 +280,7 @@ pub const ClassFile = struct {
     };
     pub const ConstantPoolTagsPayload = union(ConstantPoolTags) {
         CONSTANT_Reserved: void,
-        CONSTANT_Utf8: struct {
-            length: u16,
-            bytes: []u8,
-        },
+        CONSTANT_Utf8: []u8,
         CONSTANT_Integer: u32,
         CONSTANT_Float: f32,
         CONSTANT_Long: u64,
@@ -315,6 +311,9 @@ pub const ClassFile = struct {
                 inline .CONSTANT_Reserved => |payload, tag| {
                     try writer.print("\x1b[31m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m", .{ @tagName(tag), @TypeOf(payload), payload });
                 },
+                inline .CONSTANT_Utf8 => |payload, tag| {
+                    try writer.print("\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m", .{ @tagName(tag), @TypeOf(payload), payload });
+                },
                 inline .CONSTANT_Integer, .CONSTANT_Float, .CONSTANT_Long, .CONSTANT_Double => |payload, tag| {
                     try writer.print("\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{}\x1b[0m", .{ @tagName(tag), @TypeOf(payload), payload });
                 },
@@ -335,7 +334,6 @@ pub const ClassFile = struct {
         access_flags: FieldInfo.AccessFlags,
         name_index: u16,
         descriptor_index: u16,
-        attributes_count: u16,
         attributes: []AttributeInfo,
 
         pub const AccessFlags = packed struct(u16) {
@@ -376,7 +374,6 @@ pub const ClassFile = struct {
         access_flags: MethodInfo.AccessFlags,
         name_index: u16,
         descriptor_index: u16,
-        attributes_count: u16,
         attributes: []AttributeInfo,
 
         pub const AccessFlags = packed struct(u16) {
@@ -394,7 +391,7 @@ pub const ClassFile = struct {
             strict: bool,
             synthethic: bool,
             _pad2: u3 = 0,
-    };
+        };
 
         pub fn format(value: @This(), comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
             _ = fmt;
@@ -416,7 +413,6 @@ pub const ClassFile = struct {
     };
     pub const AttributeInfo = struct {
         attribute_name_index: u16,
-        attribute_length: u32,
         info: []u8,
 
         pub fn deinit(self: *const AttributeInfo, allocator: std.mem.Allocator) void {
@@ -432,7 +428,7 @@ pub const ClassFile = struct {
             std.debug.print("    Freeing {:>2}: {}\n", .{ i + 1, constant_pool_entry });
             switch (constant_pool_entry) {
                 .CONSTANT_Utf8 => |payload| {
-                    allocator.free(payload.bytes);
+                    allocator.free(payload);
                 },
                 inline else => continue,
             }
