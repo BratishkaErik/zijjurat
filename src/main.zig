@@ -16,19 +16,31 @@ pub const std_options = struct {
         comptime format: []const u8,
         args: anytype,
     ) void {
+        const stderr = std.io.getStdErr();
+        std.debug.getStderrMutex().lock();
+        defer std.debug.getStderrMutex().unlock();
+
+        const config = std.io.tty.detectConfig(stderr);
+
         const level_txt = comptime switch (message_level) {
             .err => "[ERROR]: ",
             .warn => "[WARN ]: ",
             .info => "[INFO ]: ",
             .debug => "[DEBUG]: ",
         };
+        nosuspend stderr.writeAll(level_txt) catch return;
 
-        const prefix2 = if (scope == .default) "" else "[\x1b[90m" ++ @tagName(scope) ++ "\x1b[0m] ";
-        const stderr = std.io.getStdErr().writer();
-        std.debug.getStderrMutex().lock();
-        defer std.debug.getStderrMutex().unlock();
+        if (scope != .default) {
+            nosuspend stderr.writeAll("[") catch return;
+            nosuspend config.setColor(stderr, .bright_black) catch return;
+            nosuspend stderr.writeAll(@tagName(scope)) catch return;
+            nosuspend config.setColor(stderr, .reset) catch return;
+            nosuspend stderr.writeAll("] ") catch return;
+        }
 
-        nosuspend stderr.print(level_txt ++ prefix2 ++ format ++ "\x1b[0m\n", args) catch return;
+        nosuspend stderr.writer().print(format, args) catch return;
+        nosuspend config.setColor(stderr, .reset) catch return;
+        nosuspend stderr.writeAll("\n") catch return;
     }
 };
 
