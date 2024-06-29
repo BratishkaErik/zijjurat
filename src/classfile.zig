@@ -7,16 +7,16 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
 
         pub fn read(self: *const @This(), comptime T: type) !T {
             const result = switch (@typeInfo(T)) {
-                .Bool => @bitCast(bool, try self.read(u1)),
-                .Int => try self.reader.readInt(T, std.builtin.Endian.Big),
-                .Enum => try self.reader.readEnum(T, std.builtin.Endian.Big),
+                .Bool => @as(bool, @bitCast(try self.read(u1))),
+                .Int => try self.reader.readInt(T, .big),
+                .Enum => try self.reader.readEnum(T, .big),
                 .Float => |float| blk: {
                     const uN = std.meta.Int(.unsigned, float.bits);
-                    break :blk @bitCast(T, try self.read(uN));
+                    break :blk @as(T, @bitCast(try self.read(uN)));
                 },
 
                 .Struct => |s| blk: {
-                    if (s.backing_integer) |backing_integer| break :blk @bitCast(T, try self.read(backing_integer));
+                    if (s.backing_integer) |backing_integer| break :blk @as(T, @bitCast(try self.read(backing_integer)));
 
                     var result: T = undefined;
                     inline for (s.fields) |field| {
@@ -136,7 +136,7 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                     std.debug.print("       name = {}\n", .{constant_pool.get(attribute_name_index - 1)});
                     const attribute_length = try self.read(u32);
                     std.debug.print("       length = {}\n", .{attribute_length});
-                    var attribute_info = blk: {
+                    const attribute_info = blk: {
                         var buf = try allocator.alloc(u8, attribute_length);
                         try self.reader.readNoEof(buf[0..]);
                         break :blk buf;
@@ -172,7 +172,7 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                     std.debug.print("       name = {}\n", .{constant_pool.get(attribute_name_index - 1)});
                     const attribute_length = try self.read(u32);
                     std.debug.print("       length = {}\n", .{attribute_length});
-                    var attribute_info = blk: {
+                    const attribute_info = blk: {
                         var buf = try allocator.alloc(u8, attribute_length);
                         try self.reader.readNoEof(buf[0..]);
                         break :blk buf;
@@ -195,7 +195,7 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
                 std.debug.print("       name = {}\n", .{constant_pool.get(attribute_name_index - 1)});
                 const attribute_length = try self.read(u32);
                 std.debug.print("       length = {}\n", .{attribute_length});
-                var attribute_info = blk: {
+                const attribute_info = blk: {
                     var buf = try allocator.alloc(u8, attribute_length);
                     try self.reader.readNoEof(buf[0..]);
                     break :blk buf;
