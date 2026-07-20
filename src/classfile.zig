@@ -7,15 +7,15 @@ pub fn ClassFileParser(comptime backing_reader_type: anytype) type {
 
         pub fn read(self: *const @This(), comptime T: type) !T {
             const result = switch (@typeInfo(T)) {
-                .Bool => @as(bool, @bitCast(try self.read(u1))),
-                .Int => try self.reader.readInt(T, .big),
-                .Enum => try self.reader.readEnum(T, .big),
-                .Float => |float| blk: {
+                .bool => @as(bool, @bitCast(try self.read(u1))),
+                .int => try self.reader.readInt(T, .big),
+                .@"enum" => try self.reader.readEnum(T, .big),
+                .float => |float| blk: {
                     const uN = std.meta.Int(.unsigned, float.bits);
                     break :blk @as(T, @bitCast(try self.read(uN)));
                 },
 
-                .Struct => |s| blk: {
+                .@"struct" => |s| blk: {
                     if (s.backing_integer) |backing_integer| break :blk @as(T, @bitCast(try self.read(backing_integer)));
 
                     var result: T = undefined;
@@ -319,7 +319,7 @@ pub const ClassFile = struct {
                 },
                 inline else => |payload, tag| {
                     try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{@tagName(tag)});
-                    inline for (@typeInfo(@TypeOf(payload)).Struct.fields) |field| {
+                    inline for (@typeInfo(@TypeOf(payload)).@"struct".fields) |field| {
                         if (field.type == []u8 or field.type == []const u8)
                             try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m, ", .{ field.name, field.type, @field(payload, field.name) })
                         else
@@ -356,7 +356,7 @@ pub const ClassFile = struct {
             _ = fmt;
             _ = options;
             try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{"ClassFile"});
-            inline for (@typeInfo(@TypeOf(value)).Struct.fields) |field| {
+            inline for (@typeInfo(@TypeOf(value)).@"struct".fields) |field| {
                 if (field.type == []u8 or field.type == []const u8)
                     try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) })
                 else
@@ -397,7 +397,7 @@ pub const ClassFile = struct {
             _ = fmt;
             _ = options;
             try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{"ClassFile"});
-            inline for (@typeInfo(@TypeOf(value)).Struct.fields) |field| {
+            inline for (@typeInfo(@TypeOf(value)).@"struct".fields) |field| {
                 if (field.type == []u8 or field.type == []const u8)
                     try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) })
                 else
@@ -451,7 +451,7 @@ pub const ClassFile = struct {
         _ = fmt;
         _ = options;
         try writer.print("\x1b[32m{s}\x1b[0m = .{{ ", .{"ClassFile"});
-        inline for (@typeInfo(@TypeOf(value)).Struct.fields) |field| {
+        inline for (@typeInfo(@TypeOf(value)).@"struct".fields) |field| {
             if (field.type == []u8 or field.type == []const u8)
                 try writer.print(".\x1b[36m{s}\x1b[0m: \x1b[33m{}\x1b[0m = \x1b[35m{s}\x1b[0m, ", .{ field.name, field.type, @field(value, field.name) })
             else
